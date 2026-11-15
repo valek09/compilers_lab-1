@@ -79,7 +79,10 @@ class PatternTests(unittest.TestCase):
     def test_compiled_switch_and_machine_contract(self):
         code = compiler.compile_program(parse_source(
             '{ switch (A(7)) { case A(x) -> write(x) | case _ -> write(0) } }'))
-        self.assertTrue(any(isinstance(item, dict) and "MATCH" in item for item in code))
+        legacy = [{"CONST": 7}, {"MATCH": [{"bind": {"name": "x", "pattern": "#int"}}, "fail"]},
+                  {"LD": "x"}, "WRITE", "UNBIND", {"JMP": "end"}, {"LABEL": "fail"},
+                  {"CONST": 7}, "FAILMATCH", {"LABEL": "end"}]
+        self.assertEqual(machine.run(legacy), [7])
         self.assertEqual(machine.run(code), [7])
         for bad in [[{"MATCH": ["#int", "missing"]}], [{"MATCH": "bad"}], ["UNBIND"]]:
             with self.subTest(code=bad), self.assertRaises((ValueError, RuntimeError)):

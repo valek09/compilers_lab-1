@@ -1,0 +1,7 @@
+{
+  read(n);
+  switch (n) {
+    case [1, 2, [3, 4, [5, 7, [n], 9], 6]] -> write(n)
+  | case 2 -> write("two")
+  }
+}

@@ -1,6 +1,16 @@
 from values import Sexp
 
 
+TYPES = {"#int": int, "#string": bytearray, "#array": list, "#sexp": Sexp}
+
+
+def predicate(test, value):
+    if isinstance(test, str):
+        return type(value) is TYPES[test]
+    tag, arity = test
+    return isinstance(value, Sexp) and value.tag == tag and len(value.args) == arity
+
+
 def match(pattern, value):
     bindings = {}
 
@@ -8,12 +18,13 @@ def match(pattern, value):
         if type(node) is int:
             return type(current) is int and node == current
         if isinstance(node, str):
-            types = {"#int": int, "#string": bytearray, "#array": list, "#sexp": Sexp}
-            if node in types:
-                return type(current) is types[node]
+            if node in TYPES:
+                return predicate(node, current)
             return isinstance(current, bytearray) and current == node.encode("utf-8")
         if not isinstance(node, dict):
             raise ValueError("Некорректный образец")
+        if set(node) == {"string"}:
+            return isinstance(current, bytearray) and current == node["string"].encode("utf-8")
         if set(node) == {"wildcard"} and node["wildcard"] == []:
             return True
         if set(node) == {"bind"}:

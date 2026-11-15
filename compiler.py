@@ -2,6 +2,9 @@ import argparse
 import json
 import sys
 
+from machine import verify
+from patterns import TYPES
+
 
 class Compiler:
     def __init__(self):
@@ -11,8 +14,8 @@ class Compiler:
     def emit(self, opcode, operand=None):
         self.code.append(opcode if operand is None else {opcode: operand})
 
-    def new_label(self):
-        label = f"L{self.label_number}"
+    def new_label(self, prefix="L"):
+        label = f"{prefix}{self.label_number}"
         self.label_number += 1
         return label
 
@@ -47,6 +50,99 @@ class Compiler:
             self.emit("BINOP", node["binop"])
         else:
             raise ValueError("Неизвестный узел выражения")
+
+    def pattern(self, node, path, failed, bindings):
+        """Проверяет вершину на пустом основании. Оба исхода оставляют уровень 0."""
+        if isinstance(node, dict) and set(node) == {"bind"}:
+            binding = node["bind"]
+            if (not isinstance(binding, dict) or set(binding) != {"name", "pattern"}
+                    or not isinstance(binding["name"], str)):
+                raise ValueError("Некорректная привязка образца")
+            self.pattern(binding["pattern"], path, failed, bindings)
+            bindings[binding["name"]] = path
+            return
+        if node == {"wildcard": []}:
+            self.emit("DROP")
+            return
+        if isinstance(node, str) and node in TYPES:
+            self.emit("PATT", node)
+            self.emit("JZ", failed)
+            return
+
+        # Корень уже сохранён. Вложенный кандидат переживает JZ в служебной
+        # области; соседние элементы одной глубины используют одну ячейку.
+        saved = "subject"
+        if path:
+            saved = f"part{len(path)}"
+            self.emit("DUP")
+            self.emit("ST", saved)
+
+        if isinstance(node, dict) and set(node) == {"string"}:
+            node = node["string"]
+        if type(node) is int or isinstance(node, str):
+            integer = type(node) is int
+            self.emit("PATT", "#int" if integer else "#string")
+            self.emit("JZ", failed)
+            self.emit("LD", saved)
+            self.emit("CONST" if integer else "STRING", node)
+            self.emit("BINOP", "==")
+            self.emit("JZ", failed)
+            return
+        if isinstance(node, dict) and set(node) == {"array"}:
+            children = node["array"]
+            if not isinstance(children, list):
+                raise ValueError("Образец массива требует список элементов")
+            self.emit("PATT", "#array")
+            self.emit("JZ", failed)
+            self.emit("LD", saved)
+            self.emit("LENGTH")
+            self.emit("CONST", len(children))
+            self.emit("BINOP", "==")
+        elif isinstance(node, dict) and set(node) == {"sexp", "args"}:
+            children = node["args"]
+            if not isinstance(children, list):
+                raise ValueError("Образец S-выражения требует список полей")
+            self.emit("PATT", [node["sexp"], len(children)])
+        else:
+            raise ValueError("Некорректный образец")
+        self.emit("JZ", failed)
+        for index, child in enumerate(children):
+            self.emit("LD", saved)
+            self.emit("CONST", index)
+            self.emit("ELEM")
+            self.pattern(child, path + (index,), failed, bindings)
+
+    def switch(self, value):
+        done = self.new_label("endMatch")
+        self.expression(value["scrutinee"])
+        self.emit("SCOPE")
+        self.emit("ST", "subject")
+        for branch in value["branches"]:
+            failed = self.new_label("nextPattern")
+            bindings = {}
+            self.emit("LD", "subject")
+            self.pattern(branch["pattern"], (), failed, bindings)
+
+            for path in bindings.values():
+                self.emit("LD", "subject")
+                for index in path:
+                    self.emit("CONST", index)
+                    self.emit("ELEM")
+            # Закрываем служебный телескоп до входа в тело: даже переменные
+            # пользователя с именами subject и part1 должны видеть свою среду.
+            self.emit("ENTER")
+            self.emit("LEAVE")
+            self.emit("SCOPE")
+            for name in reversed(bindings):
+                self.emit("ST", name)
+            self.emit("ENTER")
+            self.statement(branch["branch"])
+            self.emit("LEAVE")
+            self.emit("JMP", done)
+            self.emit("LABEL", failed)
+        self.emit("LD", "subject")
+        self.emit("MF")
+        self.emit("LABEL", done)
 
     def statement(self, node):
         if node == "skip":
@@ -84,21 +180,7 @@ class Compiler:
                 self.statement(value["else"])
             self.emit("LABEL", done)
         elif opcode == "switch":
-            done = self.new_label()
-            temporary = "\0switch_" + done
-            self.expression(value["scrutinee"])
-            self.emit("ST", temporary)
-            for branch in value["branches"]:
-                next_branch = self.new_label()
-                self.emit("LD", temporary)
-                self.emit("MATCH", [branch["pattern"], next_branch])
-                self.statement(branch["branch"])
-                self.emit("UNBIND")
-                self.emit("JMP", done)
-                self.emit("LABEL", next_branch)
-            self.emit("LD", temporary)
-            self.emit("FAILMATCH")
-            self.emit("LABEL", done)
+            self.switch(value)
         elif opcode == "while":
             start, done = self.new_label(), self.new_label()
             self.emit("LABEL", start)
@@ -120,6 +202,7 @@ class Compiler:
 def compile_program(ast):
     compiler = Compiler()
     compiler.statement(ast)
+    verify(compiler.code)
     return compiler.code
 
 

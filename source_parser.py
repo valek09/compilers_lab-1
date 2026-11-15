@@ -1,6 +1,7 @@
 import ast
 import re
 
+from patterns import TYPES
 from values import Sexp
 
 
@@ -120,6 +121,8 @@ class Parser:
             left = "#" + kind
         elif token.startswith('"'):
             left = token[1:-1].replace('""', '"')
+            if left in TYPES:
+                left = {"string": left}
         elif token.startswith("'"):
             try:
                 char = "'" if token == "''''" else ast.literal_eval(token)
@@ -321,7 +324,8 @@ def parse_values(source):
 def parse_machine(source):
     parser = Parser(source)
     code = []
-    no_args = {"READ", "WRITE", "LENGTH", "ELEM", "SET"}
+    no_args = {"READ", "WRITE", "LENGTH", "ELEM", "SET", "DUP", "DROP", "MF",
+               "SCOPE", "ENTER", "LEAVE", "UNBIND", "FAILMATCH"}
     names = {"LD", "ST", "LABEL", "JMP", "JZ", "JNZ"}
 
     def integer():
@@ -343,18 +347,27 @@ def parse_machine(source):
             code.append(op)
         elif op in names:
             name = parser.take()
-            if not re.fullmatch(r"[A-Za-z][A-Za-z_0-9']*", name):
+            if name != "_" and not re.fullmatch(r"[A-Za-z][A-Za-z_0-9']*", name):
                 raise SyntaxError("Ожидалось имя переменной или метки")
             code.append({op: name})
         elif op in ("CONST", "ARRAY"):
             code.append({op: integer()})
         elif op == "STRING":
             code.append({op: string()})
+        elif op == "PATT":
+            if parser.accept("Tag"):
+                test = [string(), integer()]
+            else:
+                parser.expect("#")
+                test = "#" + parser.take()
+                if test not in TYPES:
+                    raise SyntaxError("Неизвестный тип PATT")
+            code.append({op: test})
         elif op == "SEXP":
             tag = string()
             code.append({op: [tag, integer()]})
         elif op == "BINOP":
-            operator = parser.take()
+            operator = string() if parser.peek().startswith('"') else parser.take()
             if operator not in PRECEDENCE:
                 raise SyntaxError("Неизвестный BINOP")
             code.append({op: operator})

@@ -7,15 +7,16 @@ import sys
 
 import compiler
 import interpreter
+import machine
 import program
 from source_parser import parse_source, parse_values
 from values import format_value, reference_error
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(description=__doc__):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("source", help="файл программы; '-' — stdin")
-    parser.add_argument("--mode", choices=("eval", "run", "compile", "ast"), default="run",
+    parser.add_argument("--mode", choices=("eval", "run", "compile", "ast", "verify"), default="run",
                         help="по умолчанию компиляция и запуск на машине")
     parser.add_argument("--input", default="", help='входные значения: 1, "text", [2,3], Pair(4,5)')
     parser.add_argument("--stats", action="store_true", help="число шагов машины в stderr")
@@ -26,6 +27,9 @@ def main():
     try:
         source = sys.stdin.read() if args.source == "-" else Path(args.source).read_text(encoding="utf-8")
         ast = parse_source(source)
+        if args.mode == "verify":
+            print(machine.listing(compiler.compile_program(ast)))
+            return 0
         if args.mode in ("ast", "compile"):
             result = ast if args.mode == "ast" else compiler.compile_program(ast)
             print(json.dumps(result, ensure_ascii=False, indent=2))
