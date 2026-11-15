@@ -39,6 +39,7 @@ class ReferenceTests(unittest.TestCase):
             with self.subTest(case=case["name"]):
                 self.check_run(program.run, case["ast"], case, "sm")
 
+    @values.addition_mode(strings=False)
     def check_run(self, run, code, case, mode):
         inputs = source_parser.parse_values(case["input"])
         expected = case[mode]

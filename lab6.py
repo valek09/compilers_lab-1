@@ -10,10 +10,10 @@ import interpreter
 import machine
 import program
 from source_parser import parse_source, parse_values
-from values import format_value, reference_error
+from values import addition_mode, format_value, reference_error
 
 
-def main(description=__doc__):
+def main(description=__doc__, *, string_addition=False):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("source", help="файл программы; '-' — stdin")
     parser.add_argument("--mode", choices=("eval", "run", "compile", "ast", "verify"), default="run",
@@ -35,8 +35,9 @@ def main(description=__doc__):
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         inputs = parse_values(args.input)
-        result = (interpreter.run(ast, inputs) if args.mode == "eval"
-                  else program.run(ast, inputs, stats=stats))
+        with addition_mode(strings=string_addition):
+            result = (interpreter.run(ast, inputs) if args.mode == "eval"
+                      else program.run(ast, inputs, stats=stats))
         rendered = ", ".join(map(format_value, result))
     except RecursionError:
         print("Ошибка: превышена допустимая глубина вложенности", file=sys.stderr)

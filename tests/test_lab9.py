@@ -4,8 +4,8 @@ import unittest
 import compiler
 import interpreter
 import machine
-from source_parser import parse_machine, parse_source
-from values import Sexp
+from source_parser import parse_machine, parse_source, parse_values
+from values import Sexp, format_value
 
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples/lab9_switch.sil"
@@ -65,6 +65,35 @@ class SwitchTests(unittest.TestCase):
                       [1, 2, [3, 4, [5, 7, [42], 8], 6]]]:
             with self.subTest(value=value), self.assertRaisesRegex(RuntimeError, 'match failure on'):
                 machine.run(code, [value])
+
+    def test_reverse_and_format_examples(self):
+        examples = {
+            "lab9_reverse.sil": [
+                ("{}", "{}"), ("{1, 2, 3}", "{3, 2, 1}"),
+            ],
+            "lab9_format.sil": [
+                ("42", '"[42]"'), ('"текст"', '"[текст]"'),
+                ("[]", '"[array []]"'), ("Box", '"[sexp []]"'),
+                ('[1, Pair("x", -2)]', '"[array [1, sexp [x, -2]]]"'),
+            ],
+        }
+        for filename, cases in examples.items():
+            ast = parse_source(EXAMPLE.with_name(filename).read_text())
+            code = compiler.compile_program(ast)
+            self.assertEqual(machine.verify(code)[-1], 0)
+            for source, expected in cases:
+                with self.subTest(example=filename, source=source):
+                    inputs = parse_values(source)
+                    for result in (interpreter.run(ast, inputs), machine.run(code, inputs)):
+                        self.assertEqual(list(map(format_value, result)), [expected])
+
+    def test_string_addition_preserves_bytes_and_original_strings(self):
+        ast = parse_source('{ s="abc"; s[0]=255; a=s+(-2); b=12+s; s[0]=98; '
+                           'write(a); write(b); write(s); }')
+        expected = [bytearray([255]) + b"bc-2", bytearray(b"12") + bytes([255]) + b"bc",
+                    bytearray(b"bbc")]
+        self.assertEqual(interpreter.run(ast), expected)
+        self.assertEqual(machine.run(compiler.compile_program(ast)), expected)
 
     def test_late_mismatch_retries_from_original_subject(self):
         source = '''{ x=99; switch (A([2,3])) {

@@ -1,4 +1,19 @@
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
+
+
+_string_addition = ContextVar("string_addition", default=True)
+
+
+@contextmanager
+def addition_mode(*, strings):
+    """В лабах 6–8 плюс числовой, в девятой он также соединяет строки."""
+    token = _string_addition.set(strings)
+    try:
+        yield
+    finally:
+        _string_addition.reset(token)
 
 
 class Sexp:
@@ -152,6 +167,16 @@ def binary(op, left, right):
                     "<=": result <= 0, ">": result > 0, ">=": result >= 0}[op])
     if op not in ("+", "-", "*", "/", "%", "&&", "!!"):
         raise ValueError(f"Неизвестная бинарная операция: {op}")
+    if op == "+" and _string_addition.get():
+        if isinstance(left, bytearray) and isinstance(right, bytearray):
+            return left + right
+        if isinstance(left, bytearray) and type(right) is int:
+            return left + str(right).encode("ascii")
+        if type(left) is int and isinstance(right, bytearray):
+            return bytearray(str(left), "ascii") + right
+        if type(left) is not int or type(right) is not int:
+            raise RuntimeError(f'ERROR: binary operator "+" is applied to '
+                               f'{format_value(left)} and {format_value(right)}')
     right, left = number(right), number(left)
     if op == "+":
         return left + right
