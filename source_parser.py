@@ -175,7 +175,10 @@ class Parser:
         elif token[0].isupper() and token.isascii():
             left = {"sexp": token, "args": self.arguments(")") if self.accept("(") else []}
         elif IDENT.fullmatch(token):
-            left = {"var": token}
+            if self.accept("("):
+                left = {"call": {"fun": token, "args": self.arguments(")")}}
+            else:
+                left = {"var": token}
         else:
             raise SyntaxError(f"Ожидалось выражение, получено {token!r}")
 
@@ -219,12 +222,50 @@ class Parser:
             otherwise = self.branch()
         return {"if": {"cond": condition, "then": then, "else": otherwise}}
 
-    def statement(self):
-        if self.accept("{"):
-            body = []
-            while not self.accept("}"):
-                body.append(self.statement())
+    def identifier(self):
+        name = self.take()
+        if not IDENT.fullmatch(name):
+            raise SyntaxError(f"Ожидалось имя, получено {name!r}")
+        return name
+
+    def scope(self):
+        self.expect("{")
+        declarations, initializers = [], []
+        while self.peek() in ("var", "fun"):
+            if self.accept("var"):
+                while True:
+                    name = self.identifier()
+                    declarations.append({"name": name, "spec": "var"})
+                    if self.accept("="):
+                        initializers.append({"assn": {"dst": name, "src": self.expression()}})
+                    if not self.accept(","):
+                        break
+                self.expect(";")
+            else:
+                self.expect("fun")
+                name = self.identifier()
+                self.expect("(")
+                args = []
+                if not self.accept(")"):
+                    args.append(self.identifier())
+                    while self.accept(","):
+                        args.append(self.identifier())
+                    self.expect(")")
+                declarations.append({"name": name, "spec": {
+                    "fun": {"args": args, "body": self.scope()}
+                }})
+        body = []
+        while not self.accept("}"):
+            body.append(self.statement())
+        if not body:
+            raise SyntaxError("Блок должен содержать хотя бы один оператор")
+        if not declarations:
             return sequence(body)
+        return {"scope": {"decls": declarations, "body": sequence([*reversed(initializers), *body])}}
+
+    def statement(self):
+        if self.peek() == "{":
+            return self.scope()
         if self.accept("if"):
             return self.branch()
         if self.accept("switch"):
@@ -265,6 +306,13 @@ class Parser:
         if self.accept("skip"):
             self.accept(";")
             return "skip"
+        if self.accept("return"):
+            if self.peek() in (";", "}", "|", "else", "elif", "<EOF>"):
+                self.accept(";")
+                return {"return": ""}
+            value = self.expression()
+            self.accept(";")
+            return {"return": {"expr": value}}
         if self.peek() in ("read", "write"):
             name = self.take()
             self.expect("(")
@@ -278,6 +326,9 @@ class Parser:
             self.accept(";")
             return {name: value}
         target = self.expression(7)
+        if set(target) == {"call"}:
+            self.accept(";")
+            return target
         if set(target) not in ({"var"}, {"elem", "index"}):
             raise SyntaxError("Присваивание требует переменную или элемент")
         op = self.take() if self.peek() in PRECEDENCE else None
@@ -325,8 +376,14 @@ def parse_machine(source):
     parser = Parser(source)
     code = []
     no_args = {"READ", "WRITE", "LENGTH", "ELEM", "SET", "DUP", "DROP", "MF",
-               "SCOPE", "ENTER", "LEAVE", "UNBIND", "FAILMATCH"}
-    names = {"LD", "ST", "LABEL", "JMP", "JZ", "JNZ"}
+               "SCOPE", "ENTER", "LEAVE", "UNBIND", "FAILMATCH", "SETRET", "RET"}
+    names = {"LD", "ST", "LABEL", "JMP", "JZ", "JNZ", "VAR", "UPDATE"}
+
+    def name():
+        token = parser.take()
+        if token != "_" and not re.fullmatch(r"[A-Za-z][A-Za-z_0-9']*", token):
+            raise SyntaxError("Ожидалось имя переменной или метки")
+        return token
 
     def integer():
         sign = -1 if parser.accept("-") else 1
@@ -346,12 +403,21 @@ def parse_machine(source):
         if op in no_args:
             code.append(op)
         elif op in names:
-            name = parser.take()
-            if name != "_" and not re.fullmatch(r"[A-Za-z][A-Za-z_0-9']*", name):
-                raise SyntaxError("Ожидалось имя переменной или метки")
-            code.append({op: name})
-        elif op in ("CONST", "ARRAY"):
+            code.append({op: name()})
+        elif op in ("CONST", "ARRAY", "CALL"):
             code.append({op: integer()})
+        elif op == "PRECALL":
+            code.append({op: [name(), integer()]})
+        elif op == "DEF":
+            function, label = name(), name()
+            parser.expect("(")
+            args = []
+            if not parser.accept(")"):
+                args.append(name())
+                while parser.accept(","):
+                    args.append(name())
+                parser.expect(")")
+            code.append({op: [function, label, args]})
         elif op == "STRING":
             code.append({op: string()})
         elif op == "PATT":

@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 import json
 
 
@@ -22,6 +23,48 @@ class Sexp:
             raise ValueError("Sexp требует строковый тег и список полей")
         self.tag = tag
         self.args = args
+
+
+@dataclass(frozen=True)
+class Function:
+    args: tuple
+    body: object
+
+
+@dataclass(frozen=True)
+class FunctionDeclaration:
+    value: Function
+
+
+def variable_frame(frames, name, *, required=True):
+    for frame in reversed(frames):
+        if name in frame:
+            return frame
+    if required:
+        raise RuntimeError(f"L0.State.Undefined_variable({json.dumps(name)})")
+    return frames[0]
+
+
+def load(frames, name):
+    value = variable_frame(frames, name)[name]
+    return value.value if isinstance(value, FunctionDeclaration) else value
+
+
+def store(frames, name, value, *, required=False):
+    frame = variable_frame(frames, name, required=required)
+    if isinstance(frame.get(name), FunctionDeclaration):
+        raise RuntimeError(f'ERROR: "{name}" does not designate a variable')
+    frame[name] = value
+
+
+def prepare_call(frames, name, arity):
+    function = load(frames, name)
+    if not isinstance(function, Function):
+        raise RuntimeError(f"ERROR: non-functional value {format_value(function)} is called")
+    if arity != len(function.args):
+        raise RuntimeError(f'ERROR: function "{name}" is called with {arity} arguments '
+                           f"while expecting {len(function.args)}")
+    return function
 
 
 def normalize_inputs(inputs):
@@ -58,6 +101,8 @@ def format_value(value, active=None):
         return str(value)
     if isinstance(value, bytearray):
         return '"' + value.decode("utf-8", errors="replace") + '"'
+    if isinstance(value, Function):
+        return "fun (" + ", ".join(value.args) + ")"
     if active is None:
         active = set()
     if id(value) in active:

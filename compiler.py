@@ -7,9 +7,11 @@ from patterns import TYPES
 
 
 class Compiler:
-    def __init__(self):
+    def __init__(self, strict_variables=False):
         self.code = []
         self.label_number = 0
+        self.functions = []
+        self.assignment = "UPDATE" if strict_variables else "ST"
 
     def emit(self, opcode, operand=None):
         self.code.append(opcode if operand is None else {opcode: operand})
@@ -18,6 +20,28 @@ class Compiler:
         label = f"{prefix}{self.label_number}"
         self.label_number += 1
         return label
+
+    def call(self, call):
+        args = call["args"]
+        self.emit("PRECALL", [call["fun"], len(args)])
+        for arg in args:
+            self.expression(arg)
+        self.emit("CALL", len(args))
+
+    def scope(self, scope):
+        self.emit("SCOPE")
+        for declaration in scope["decls"]:
+            name, spec = declaration["name"], declaration["spec"]
+            if spec == "var":
+                self.emit("VAR", name)
+            else:
+                function = spec["fun"]
+                label = self.new_label("function")
+                self.functions.append((label, function["body"]))
+                self.emit("DEF", [name, label, function["args"]])
+        self.emit("ENTER")
+        self.statement(scope["body"])
+        self.emit("LEAVE")
 
     def expression(self, node):
         if not isinstance(node, dict):
@@ -44,6 +68,8 @@ class Compiler:
             self.emit("ELEM")
         elif set(node) == {"var"} and isinstance(node["var"], str):
             self.emit("LD", node["var"])
+        elif set(node) == {"call"}:
+            self.call(node["call"])
         elif set(node) == {"binop", "left", "right"} and isinstance(node["binop"], str):
             self.expression(node["left"])
             self.expression(node["right"])
@@ -155,10 +181,10 @@ class Compiler:
             self.statement(value["right"])
         elif opcode == "assn" and isinstance(value["dst"], str):
             self.expression(value["src"])
-            self.emit("ST", value["dst"])
+            self.emit(self.assignment, value["dst"])
         elif opcode == "read" and isinstance(value, str):
             self.emit("READ")
-            self.emit("ST", value)
+            self.emit(self.assignment, value)
         elif opcode == "set":
             self.expression(value["dst"])
             self.expression(value["idx"])
@@ -167,6 +193,15 @@ class Compiler:
         elif opcode == "write":
             self.expression(value)
             self.emit("WRITE")
+        elif opcode == "scope":
+            self.scope(value)
+        elif opcode == "call":
+            self.call(value)
+            self.emit("DROP")
+        elif opcode == "return":
+            if value != "":
+                self.expression(value["expr"])
+                self.emit("SETRET")
         elif opcode == "if":
             has_else = value["else"] != "skip"
             otherwise = self.new_label()
@@ -199,9 +234,20 @@ class Compiler:
             raise ValueError("Неизвестный узел оператора")
 
 
-def compile_program(ast):
-    compiler = Compiler()
+def compile_program(ast, *, strict_variables=False):
+    compiler = Compiler(strict_variables)
     compiler.statement(ast)
+    if compiler.functions:
+        done = compiler.new_label("endProgram")
+        compiler.emit("JMP", done)
+        index = 0
+        while index < len(compiler.functions):
+            label, body = compiler.functions[index]
+            index += 1
+            compiler.emit("LABEL", label)
+            compiler.statement(body)
+            compiler.emit("RET")
+        compiler.emit("LABEL", done)
     verify(compiler.code)
     return compiler.code
 

@@ -8,8 +8,8 @@ from source_parser import parse_values
 from values import format_value
 
 
-def run(ast, values=(), *, stats=None):
-    return run_machine(compile_program(ast), values, stats=stats)
+def run(ast, values=(), *, stats=None, strict_variables=False):
+    return run_machine(compile_program(ast, strict_variables=strict_variables), values, stats=stats)
 
 
 def main():

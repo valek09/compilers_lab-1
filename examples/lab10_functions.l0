@@ -1,0 +1,23 @@
+{
+  fun concat(xs, ys) {
+    switch (xs) {
+      case {} -> return ys
+    | case head : tail -> return head : concat(tail, ys)
+    }
+  }
+
+  fun reverse(xs) {
+    fun revacc(acc, rest) {
+      switch (rest) {
+        case {} -> return acc
+      | case head : tail -> return revacc(head : acc, tail)
+      }
+    }
+    return revacc({}, xs)
+  }
+
+  var list1, list2;
+  read(list1);
+  read(list2);
+  write(reverse(concat(list1, list2)))
+}

@@ -9,9 +9,10 @@ from verifier import stack_levels
 
 
 ARGUMENT_INSTRUCTIONS = {"LD", "ST", "CONST", "BINOP", "LABEL", "JMP", "JZ", "JNZ",
-                         "ARRAY", "STRING", "SEXP", "MATCH", "PATT"}
+                         "ARRAY", "STRING", "SEXP", "MATCH", "PATT",
+                         "VAR", "DEF", "UPDATE", "PRECALL", "CALL"}
 NO_ARGUMENT_INSTRUCTIONS = {"READ", "WRITE", "LENGTH", "ELEM", "SET", "UNBIND", "FAILMATCH",
-                            "DUP", "DROP", "SCOPE", "ENTER", "LEAVE", "MF"}
+                            "DUP", "DROP", "SCOPE", "ENTER", "LEAVE", "MF", "SETRET", "RET"}
 
 
 def decode_program(program):
@@ -31,10 +32,10 @@ def decode_program(program):
             if operand is not None:
                 raise ValueError(f"Инструкция {opcode} не принимает операнд")
         elif opcode in ARGUMENT_INSTRUCTIONS:
-            if opcode in ("CONST", "ARRAY") and type(operand) is not int:
+            if opcode in ("CONST", "ARRAY", "CALL") and type(operand) is not int:
                 raise ValueError(f"Операнд {opcode} должен быть целым числом")
-            if opcode == "ARRAY" and operand < 0:
-                raise ValueError("Размер ARRAY не может быть отрицательным")
+            if opcode in ("ARRAY", "CALL") and operand < 0:
+                raise ValueError(f"Операнд {opcode} не может быть отрицательным")
             if opcode == "PATT" and isinstance(operand, str):
                 if operand not in patterns.TYPES:
                     raise ValueError(f"Неизвестный тип PATT: {operand}")
@@ -47,7 +48,18 @@ def decode_program(program):
                 if (not isinstance(operand, list) or len(operand) != 2
                         or not isinstance(operand[1], str)):
                     raise ValueError("MATCH требует [образец, метка неуспеха]")
-            elif opcode not in ("CONST", "ARRAY") and not isinstance(operand, str):
+            elif opcode == "DEF":
+                if (not isinstance(operand, list) or len(operand) != 3
+                        or not all(isinstance(item, str) for item in operand[:2])
+                        or not isinstance(operand[2], list)
+                        or not all(isinstance(arg, str) for arg in operand[2])):
+                    raise ValueError("DEF требует [имя, метка, параметры]")
+            elif opcode == "PRECALL":
+                if (not isinstance(operand, list) or len(operand) != 2
+                        or not isinstance(operand[0], str) or type(operand[1]) is not int
+                        or operand[1] < 0):
+                    raise ValueError("PRECALL требует [имя, число аргументов]")
+            elif opcode not in ("CONST", "ARRAY", "CALL") and not isinstance(operand, str):
                 raise ValueError(f"Операнд {opcode} должен быть строкой")
         else:
             raise ValueError(f"Неизвестная инструкция: {opcode}")
@@ -59,9 +71,11 @@ def decode_program(program):
             instructions.append((opcode, operand))
 
     for opcode, operand in instructions:
-        target = operand[1] if opcode == "MATCH" else operand
-        if opcode in {"JMP", "JZ", "JNZ", "MATCH"} and target not in labels:
+        target = operand[1] if opcode in ("MATCH", "DEF") else operand
+        if opcode in {"JMP", "JZ", "JNZ", "MATCH", "DEF"} and target not in labels:
             raise ValueError(f"Неизвестная метка: {target}")
+        if opcode == "DEF" and labels[target] == len(instructions):
+            raise ValueError(f"Пустое тело функции: {target}")
     return instructions, labels
 
 
@@ -85,6 +99,11 @@ def listing(program):
             tag, arity = arg
             prefix = " Tag" if op == "PATT" else ""
             command += prefix + ' "' + tag.replace('"', '""') + f'" {arity}'
+        elif op == "DEF":
+            name, label, parameters = arg
+            command += f" {name} {label} (" + ", ".join(parameters) + ")"
+        elif op == "PRECALL":
+            command += f" {arg[0]} {arg[1]}"
         elif arg is not None:
             command += " " + str(arg)
         level = next(levels)
@@ -99,15 +118,17 @@ def run(program, values=(), *, stats=None):
     instructions, labels = decode_program(program)
     frames, suspended = [{}], []
     stack, output = [], []
+    calls = []
+    base, result = 0, 0
     input_values, input_position, pc = runtime.normalize_inputs(values), 0, 0
 
     def pop():
-        if not stack:
+        if len(stack) == base:
             raise RuntimeError("Stack_underflow")
         return stack.pop()
 
     def pop_many(count):
-        if count > len(stack):
+        if count > len(stack) - base:
             raise RuntimeError("Stack_underflow")
         if count == 0:
             return []
@@ -128,15 +149,38 @@ def run(program, values=(), *, stats=None):
         elif opcode == "WRITE":
             output.append(pop())
         elif opcode == "LD":
-            for frame in reversed(frames):
-                if operand in frame:
-                    stack.append(frame[operand])
-                    break
-            else:
-                raise RuntimeError(f"L0.State.Undefined_variable({json.dumps(operand)})")
-        elif opcode == "ST":
-            frame = next((f for f in reversed(frames) if operand in f), frames[0])
-            frame[operand] = pop()
+            stack.append(runtime.load(frames, operand))
+        elif opcode in ("ST", "UPDATE"):
+            runtime.store(frames, operand, pop(), required=opcode == "UPDATE")
+        elif opcode == "VAR":
+            frames[-1][operand] = 0
+        elif opcode == "DEF":
+            name, label, parameters = operand
+            function = runtime.Function(tuple(parameters), labels[label])
+            frames[-1][name] = runtime.FunctionDeclaration(function)
+        elif opcode == "PRECALL":
+            name, arity = operand
+            stack.append(runtime.prepare_call(frames, name, arity))
+        elif opcode == "CALL":
+            args = pop_many(operand)
+            function = pop()
+            if not isinstance(function, runtime.Function) or len(function.args) != operand:
+                raise RuntimeError("CALL: требуется функция подходящей арности")
+            calls.append((pc, frames, suspended, base, result))
+            frames = [*frames, dict(zip(function.args, args))]
+            suspended = []
+            pc, base, result = function.body, len(stack), 0
+        elif opcode == "SETRET":
+            value = pop()
+            if not calls:
+                raise RuntimeError('L0.State.Undefined_variable("_ret_")')
+            result = value
+        elif opcode == "RET":
+            if not calls or len(stack) != base or suspended or len(frames) != len(calls[-1][1]) + 1:
+                raise RuntimeError("RET: несбалансированный возврат из функции")
+            value = result
+            pc, frames, suspended, base, result = calls.pop()
+            stack.append(value)
         elif opcode == "CONST":
             stack.append(operand)
         elif opcode == "STRING":
@@ -181,7 +225,8 @@ def run(program, values=(), *, stats=None):
             frames = suspended.pop()
             frames.append(local)
         elif opcode in ("LEAVE", "UNBIND"):
-            if len(frames) < 2:
+            base_frames = len(calls[-1][1]) + 1 if calls and not suspended else 1
+            if len(frames) <= base_frames:
                 raise RuntimeError("Stack_underflow")
             frames.pop()
         elif opcode in ("MF", "FAILMATCH"):
@@ -194,6 +239,8 @@ def run(program, values=(), *, stats=None):
         elif opcode == "JNZ":
             if runtime.number(pop()) != 0:
                 pc = labels[operand]
+    if calls:
+        raise RuntimeError("Функция завершилась без RET")
     return output
 
 

@@ -13,7 +13,7 @@ from source_parser import parse_source, parse_values
 from values import addition_mode, format_value, reference_error
 
 
-def main(description=__doc__, *, string_addition=False):
+def main(description=__doc__, *, string_addition=False, strict_variables=False):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("source", help="файл программы; '-' — stdin")
     parser.add_argument("--mode", choices=("eval", "run", "compile", "ast", "verify"), default="run",
@@ -28,16 +28,18 @@ def main(description=__doc__, *, string_addition=False):
         source = sys.stdin.read() if args.source == "-" else Path(args.source).read_text(encoding="utf-8")
         ast = parse_source(source)
         if args.mode == "verify":
-            print(machine.listing(compiler.compile_program(ast)))
+            print(machine.listing(compiler.compile_program(ast, strict_variables=strict_variables)))
             return 0
         if args.mode in ("ast", "compile"):
-            result = ast if args.mode == "ast" else compiler.compile_program(ast)
+            result = (ast if args.mode == "ast"
+                      else compiler.compile_program(ast, strict_variables=strict_variables))
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         inputs = parse_values(args.input)
         with addition_mode(strings=string_addition):
-            result = (interpreter.run(ast, inputs) if args.mode == "eval"
-                      else program.run(ast, inputs, stats=stats))
+            result = (interpreter.run(ast, inputs, strict_variables=strict_variables)
+                      if args.mode == "eval"
+                      else program.run(ast, inputs, stats=stats, strict_variables=strict_variables))
         rendered = ", ".join(map(format_value, result))
     except RecursionError:
         print("Ошибка: превышена допустимая глубина вложенности", file=sys.stderr)
