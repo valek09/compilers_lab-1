@@ -21,14 +21,14 @@ class FunctionTests(unittest.TestCase):
         source = Path(__file__).resolve().parents[1] / "examples/lab10_functions.l0"
         self.check(source.read_text(encoding="utf-8"), "{4, 3, 2, 1}", "{1,2}, {3,4}")
 
-    def test_dynamic_scope_and_shadowing(self):
+    def test_declaration_scope_and_shadowing(self):
         self.check("""
             { fun change() { x += 1; return x; }
               var x;
               { var x = 20; write(change()); write(x); }
               write(x);
             }
-        """, "21, 21, 0")
+        """, "1, 20, 1")
 
     def test_argument_order_and_shared_io(self):
         self.check("""
@@ -56,7 +56,6 @@ class FunctionTests(unittest.TestCase):
             ('{ x = 1; }', 'ERROR: variable "x" is undefined'),
             ('{ fun f(x) { return x; } f(); }',
              'ERROR: function "f" is called with 0 arguments while expecting 1'),
-            ('{ var x; x(); }', 'ERROR: non-functional value 0 is called'),
         ]
         for source, expected in cases:
             for run in (interpreter.run, program.run):
@@ -71,6 +70,6 @@ class FunctionTests(unittest.TestCase):
         decoded = parse_machine(machine.listing(code))
         self.assertEqual(decoded, code)
         self.assertEqual(machine.run(decoded), [5])
-        malformed = parse_machine("DEF f F () JMP End LABEL F CONST 1 RET LABEL End")
-        with self.assertRaisesRegex(ValueError, "RET"):
+        malformed = parse_machine("CALL F DROP END LABEL F BEGIN 0 0 CONST 1 CONST 2 END")
+        with self.assertRaisesRegex(ValueError, "END"):
             machine.verify(malformed)

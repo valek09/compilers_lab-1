@@ -1,0 +1,24 @@
+{
+  fun factorial(n) {
+    if (n <= 1) return 1;
+    else return n * factorial(n - 1);
+  }
+
+  fun counter(start) {
+    fun next() {
+      start += 1;
+      return start;
+    }
+
+    fun twice() {
+      next();
+      return next();
+    }
+
+    return twice();
+  }
+
+  write(factorial(5));
+  write(counter(10));
+  write(counter(20));
+}

@@ -32,12 +32,15 @@ class Interpreter:
         args = call["args"]
         function = runtime.prepare_call(self.frames, call["fun"], len(args))
         values = [self.eval_expr(arg) for arg in args]
+        caller = self.frames
+        self.frames = list(function.environment)
         self.results.append(0)
         try:
             self.execute_in_frame(dict(zip(function.args, values)), function.body)
             return self.results[-1]
         finally:
             self.results.pop()
+            self.frames = caller
 
     def eval_expr(self, node):
         if not isinstance(node, dict):
@@ -129,7 +132,7 @@ class Interpreter:
                 else:
                     function = spec["fun"]
                     value = runtime.FunctionDeclaration(
-                        runtime.Function(tuple(function["args"]), function["body"]))
+                        runtime.Function(tuple(function["args"]), function["body"], (*self.frames, frame)))
                 frame[decl["name"]] = value
             self.execute_in_frame(frame, scope["body"])
         elif "call" in node:

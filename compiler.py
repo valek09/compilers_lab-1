@@ -4,14 +4,15 @@ import sys
 
 from machine import verify
 from patterns import TYPES
+from symbols import Symbols
 
 
 class Compiler:
-    def __init__(self, strict_variables=False):
+    def __init__(self, symbols):
         self.code = []
         self.label_number = 0
-        self.functions = []
-        self.assignment = "UPDATE" if strict_variables else "ST"
+        self.symbols = symbols
+        self.function = None
 
     def emit(self, opcode, operand=None):
         self.code.append(opcode if operand is None else {opcode: operand})
@@ -21,27 +22,50 @@ class Compiler:
         self.label_number += 1
         return label
 
-    def call(self, call):
+    def address(self, variable):
+        if variable.owner in (None, self.function):
+            return variable.address
+        captures = self.function.capture_list()
+        return {"Arg": len(self.function.parameters) + captures.index(variable)}
+
+    def load(self, variable):
+        self.emit("LD", self.address(variable))
+        if variable.captured:
+            self.emit("CONST", 0)
+            self.emit("ELEM")
+
+    def initialize(self, variable):
+        if variable.captured:
+            self.emit("ARRAY", 1)
+        self.emit("ST", self.address(variable))
+
+    def store(self, variable, expression=None):
+        if variable.captured:
+            self.emit("LD", self.address(variable))
+            self.emit("CONST", 0)
+        if expression is None:
+            self.emit("READ")
+        else:
+            self.expression(expression)
+        if variable.captured:
+            self.emit("SET")
+        else:
+            self.emit("ST", self.address(variable))
+
+    def call(self, node, call):
+        function = self.symbols.references[id(node)]
         args = call["args"]
-        self.emit("PRECALL", [call["fun"], len(args)])
         for arg in args:
             self.expression(arg)
-        self.emit("CALL", len(args))
+        for variable in function.capture_list():
+            self.emit("LD", self.address(variable))
+        self.emit("CALL", function.label)
 
-    def scope(self, scope):
-        self.emit("SCOPE")
-        for declaration in scope["decls"]:
-            name, spec = declaration["name"], declaration["spec"]
-            if spec == "var":
-                self.emit("VAR", name)
-            else:
-                function = spec["fun"]
-                label = self.new_label("function")
-                self.functions.append((label, function["body"]))
-                self.emit("DEF", [name, label, function["args"]])
-        self.emit("ENTER")
-        self.statement(scope["body"])
-        self.emit("LEAVE")
+    def scope(self, node):
+        for variable in self.symbols.declarations[id(node)]:
+            self.emit("CONST", 0)
+            self.initialize(variable)
+        self.statement(node["scope"]["body"])
 
     def expression(self, node):
         if not isinstance(node, dict):
@@ -67,9 +91,9 @@ class Compiler:
             self.expression(node["index"])
             self.emit("ELEM")
         elif set(node) == {"var"} and isinstance(node["var"], str):
-            self.emit("LD", node["var"])
+            self.load(self.symbols.references[id(node)])
         elif set(node) == {"call"}:
-            self.call(node["call"])
+            self.call(node, node["call"])
         elif set(node) == {"binop", "left", "right"} and isinstance(node["binop"], str):
             self.expression(node["left"])
             self.expression(node["right"])
@@ -160,7 +184,7 @@ class Compiler:
             self.emit("LEAVE")
             self.emit("SCOPE")
             for name in reversed(bindings):
-                self.emit("ST", name)
+                self.initialize(self.symbols.pattern_bindings[id(branch)][name])
             self.emit("ENTER")
             self.statement(branch["branch"])
             self.emit("LEAVE")
@@ -180,11 +204,9 @@ class Compiler:
             self.statement(value["left"])
             self.statement(value["right"])
         elif opcode == "assn" and isinstance(value["dst"], str):
-            self.expression(value["src"])
-            self.emit(self.assignment, value["dst"])
+            self.store(self.symbols.references[id(node)], value["src"])
         elif opcode == "read" and isinstance(value, str):
-            self.emit("READ")
-            self.emit(self.assignment, value)
+            self.store(self.symbols.references[id(node)])
         elif opcode == "set":
             self.expression(value["dst"])
             self.expression(value["idx"])
@@ -194,14 +216,14 @@ class Compiler:
             self.expression(value)
             self.emit("WRITE")
         elif opcode == "scope":
-            self.scope(value)
+            self.scope(node)
         elif opcode == "call":
-            self.call(value)
+            self.call(node, value)
             self.emit("DROP")
         elif opcode == "return":
             if value != "":
                 self.expression(value["expr"])
-                self.emit("SETRET")
+                self.emit("ST", {"Loc": 0})
         elif opcode == "if":
             has_else = value["else"] != "skip"
             otherwise = self.new_label()
@@ -235,19 +257,22 @@ class Compiler:
 
 
 def compile_program(ast, *, strict_variables=False):
-    compiler = Compiler(strict_variables)
+    symbols = Symbols(ast, strict_variables)
+    compiler = Compiler(symbols)
     compiler.statement(ast)
-    if compiler.functions:
-        done = compiler.new_label("endProgram")
-        compiler.emit("JMP", done)
-        index = 0
-        while index < len(compiler.functions):
-            label, body = compiler.functions[index]
-            index += 1
-            compiler.emit("LABEL", label)
-            compiler.statement(body)
-            compiler.emit("RET")
-        compiler.emit("LABEL", done)
+    if symbols.functions:
+        compiler.emit("END")
+        for function in symbols.functions:
+            compiler.function = function
+            compiler.emit("LABEL", function.label)
+            compiler.emit("BEGIN", [len(function.parameters) + len(function.captures), function.local_count])
+            for parameter in function.parameters:
+                if parameter.captured:
+                    compiler.emit("LD", parameter.address)
+                    compiler.initialize(parameter)
+            compiler.statement(function.body)
+            compiler.emit("LD", {"Loc": 0})
+            compiler.emit("END")
     verify(compiler.code)
     return compiler.code
 

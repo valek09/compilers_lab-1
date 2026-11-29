@@ -376,8 +376,8 @@ def parse_machine(source):
     parser = Parser(source)
     code = []
     no_args = {"READ", "WRITE", "LENGTH", "ELEM", "SET", "DUP", "DROP", "MF",
-               "SCOPE", "ENTER", "LEAVE", "UNBIND", "FAILMATCH", "SETRET", "RET"}
-    names = {"LD", "ST", "LABEL", "JMP", "JZ", "JNZ", "VAR", "UPDATE"}
+               "SCOPE", "ENTER", "LEAVE", "UNBIND", "FAILMATCH", "END"}
+    names = {"LABEL", "JMP", "JZ", "JNZ", "CALL"}
 
     def name():
         token = parser.take()
@@ -404,20 +404,15 @@ def parse_machine(source):
             code.append(op)
         elif op in names:
             code.append({op: name()})
-        elif op in ("CONST", "ARRAY", "CALL"):
+        elif op in ("LD", "ST"):
+            kind = name()
+            operand = ({kind: integer()} if kind in ("Loc", "Arg") else
+                       {kind: name()} if kind == "Glob" else kind)
+            code.append({op: operand})
+        elif op == "BEGIN":
+            code.append({op: [integer(), integer()]})
+        elif op in ("CONST", "ARRAY"):
             code.append({op: integer()})
-        elif op == "PRECALL":
-            code.append({op: [name(), integer()]})
-        elif op == "DEF":
-            function, label = name(), name()
-            parser.expect("(")
-            args = []
-            if not parser.accept(")"):
-                args.append(name())
-                while parser.accept(","):
-                    args.append(name())
-                parser.expect(")")
-            code.append({op: [function, label, args]})
         elif op == "STRING":
             code.append({op: string()})
         elif op == "PATT":

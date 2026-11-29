@@ -29,6 +29,7 @@ class Sexp:
 class Function:
     args: tuple
     body: object
+    environment: object = None
 
 
 @dataclass(frozen=True)
