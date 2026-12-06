@@ -1,0 +1,7 @@
+{
+  var x, y, z
+  x = 3
+  y = 4
+  z = (x + y) * 6
+  write(z)
+}

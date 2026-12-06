@@ -240,7 +240,7 @@ class Parser:
                         initializers.append({"assn": {"dst": name, "src": self.expression()}})
                     if not self.accept(","):
                         break
-                self.expect(";")
+                self.accept(";")
             else:
                 self.expect("fun")
                 name = self.identifier()
