@@ -174,6 +174,9 @@ class Parser:
             left = {"const": -int(self.take())}
         elif token[0].isupper() and token.isascii():
             left = {"sexp": token, "args": self.arguments(")") if self.accept("(") else []}
+        elif token == "read" and self.accept("("):
+            self.expect(")")
+            left = {"read": None}
         elif IDENT.fullmatch(token):
             if self.accept("("):
                 left = {"call": {"fun": token, "args": self.arguments(")")}}

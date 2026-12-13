@@ -25,8 +25,7 @@ class BackendValidationTests(unittest.TestCase):
     def test_refuses_unsupported_instructions_and_unverified_stacks(self):
         for code, error in (
             (parse_machine('END STRING "text" DROP'), "не поддерживает STRING"),
-            (parse_machine("CALL f DROP END LABEL f BEGIN 0 0 CONST 0 END"), "не поддерживает CALL"),
-            (parse_machine("LD Loc 0 DROP"), "только адреса Glob"),
+            (parse_machine("LD Loc 0 DROP"), "Loc вне функции"),
             (parse_machine("CONST 1 CONST 2 BINOP : DROP"), "не поддерживает BINOP"),
             ([{"CONST": 1 << 63}, "DROP"], "вне диапазона"),
             (parse_machine("BINOP +"), "требуется 2"),
@@ -71,6 +70,19 @@ class NativeTests(unittest.TestCase):
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertEqual([int(line) for line in result.stdout.splitlines()], run(code, list(inputs)))
         return result.stdout
+
+    def test_recursive_calls_with_numeric_input(self):
+        source = (ROOT / "examples/lab13_calls.l0").read_text(encoding="utf-8")
+        self.assertEqual(self.check_vm(compile_source(source), [-2, 5]), "-32\n")
+
+    def test_calls_share_globals_and_isolate_parameters(self):
+        source = """{
+          var total = 0;
+          fun add(x) { x += 1; total += x; return total; }
+          fun twice() { return add(2) + add(3); }
+          write(twice()); write(total)
+        }"""
+        self.assertEqual(self.check_vm(compile_source(source)), "10\n7\n")
 
     def test_assignment_example(self):
         source = (ROOT / "examples/lab12_arithmetic.l0").read_text(encoding="utf-8")

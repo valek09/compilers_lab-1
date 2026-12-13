@@ -72,6 +72,8 @@ class Compiler:
             raise ValueError("Выражение должно быть JSON-объектом")
         if set(node) == {"const"} and type(node["const"]) is int:
             self.emit("CONST", node["const"])
+        elif node == {"read": None}:
+            self.emit("READ")
         elif set(node) == {"string"} and isinstance(node["string"], str):
             self.emit("STRING", node["string"])
         elif set(node) == {"array"} and isinstance(node["array"], list):

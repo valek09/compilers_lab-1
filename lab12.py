@@ -10,8 +10,8 @@ from source_parser import parse_machine, parse_source
 from x86 import emit_assembly
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(description=__doc__):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("source", help="путь к программе; '-' — stdin")
     parser.add_argument("--input-format", choices=("source", "sm-json", "sm-text"),
                         default="source", help="формат входной программы (по умолчанию L0)")

@@ -42,7 +42,16 @@ class Interpreter:
             self.results.pop()
             self.frames = caller
 
+    def read_value(self):
+        if self.input_position >= len(self.input_values):
+            raise RuntimeError("L0.Stmt.No_input")
+        value = self.input_values[self.input_position]
+        self.input_position += 1
+        return value
+
     def eval_expr(self, node):
+        if node == {"read": None}:
+            return self.read_value()
         if not isinstance(node, dict):
             raise ValueError("Выражение должно быть JSON-объектом")
         if set(node) == {"const"}:
@@ -115,10 +124,7 @@ class Interpreter:
         elif "read" in node:
             if not isinstance(node["read"], str):
                 raise ValueError("Имя переменной должно быть строкой")
-            if self.input_position >= len(self.input_values):
-                raise RuntimeError("L0.Stmt.No_input")
-            value = self.input_values[self.input_position]
-            self.input_position += 1
+            value = self.read_value()
             runtime.store(self.frames, node["read"], value, required=self.strict_variables)
         elif "write" in node:
             self.output.append(self.eval_expr(node["write"]))

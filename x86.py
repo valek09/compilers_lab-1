@@ -8,7 +8,7 @@ ARITHMETIC = {"+": "add", "-": "sub", "*": "imul"}
 COMPARISONS = {"==": "e", "!=": "ne", "<": "l", "<=": "le", ">": "g", ">=": "ge"}
 BINOPS = {*ARITHMETIC, *COMPARISONS, "/", "%", "&&", "!!"}
 JUMPS = {"JMP", "JZ", "JNZ"}
-SUPPORTED = {*JUMPS, "CONST", "LD", "ST", "BINOP", "READ", "WRITE", "DROP", "DUP", "END"}
+SUPPORTED = {*JUMPS, "BEGIN", "CALL", "CONST", "LD", "ST", "BINOP", "READ", "WRITE", "DROP", "DUP", "END"}
 INT_MIN = -(1 << 63)
 INT_MAX = (1 << 63) - 1
 
@@ -47,17 +47,20 @@ def emit_assembly(program):
             raise ValueError(f"SM[{pc}]: x86-64 не поддерживает {op}")
         if op in ("LD", "ST"):
             kind, name = location(arg)
-            if kind != "Glob":
-                raise ValueError(f"SM[{pc}]: x86-64 поддерживает только адреса Glob")
-            variables.setdefault(name, len(variables))
+            if kind == "Glob":
+                variables.setdefault(name, len(variables))
         if op == "BINOP" and arg not in BINOPS:
             raise ValueError(f"SM[{pc}]: x86-64 не поддерживает BINOP {arg!r}")
         if op == "CONST" and not INT_MIN <= arg <= INT_MAX:
             raise ValueError(f"SM[{pc}]: CONST вне диапазона знакового int64")
 
     levels = stack_levels(instructions, labels)
-    depth = max((level for level in levels if level is not None), default=0)
-    frame_size = ((depth + len(variables)) * 8 + len(variables) + 15) // 16 * 16
+    depths = {}
+    routine = None
+    for pc, ((op, _), level) in enumerate(zip(instructions, levels)):
+        if op == "BEGIN":
+            routine = pc
+        depths[routine] = max(depths.get(routine, 0), level or 0)
     targets = set(labels.values())
     output = [".intel_syntax noprefix", ".text", ".globl main", ".type main, @function", "main:"]
 
@@ -67,31 +70,53 @@ def emit_assembly(program):
     def slot(index):
         return _address(8 * (index + 1))
 
-    def initialized(index):
-        return f"BYTE PTR {_address(8 * (depth + len(variables)) + index + 1)}"
+    def prologue(slots):
+        emit("push rbp", "mov rbp, rsp")
+        if slots:
+            emit(f"sub rsp, {(slots * 8 + 15) // 16 * 16}")
 
-    emit("push rbp", "mov rbp, rsp")
-    if frame_size:
-        emit(f"sub rsp, {frame_size}")
-    for index in variables.values():
-        emit(f"mov {initialized(index)}, 0")
+    routine = None
+    depth = depths.get(None, 0)
+    prologue(depth)
 
     for pc, ((op, arg), after) in enumerate(zip(instructions, levels)):
         if pc in targets:
             emit(f".Lsm_{pc}:")
         if after is None:
             continue
-        if op == "CONST":
+        if op == "BEGIN":
+            routine = pc
+            depth = depths[pc]
+            arity, locals_count = arg
+            prologue(depth + arity + locals_count)
+            # rdi points to argument zero in the caller's descending operand slots.
+            for index in range(arity):
+                emit(f"mov rax, [rdi - {8 * index}]", f"mov {slot(depth + index)}, rax")
+            for index in range(locals_count):
+                emit(f"mov QWORD PTR {slot(depth + arity + index)}, 0")
+        elif op == "CALL":
+            target = labels[arg]
+            if instructions[target][1][0]:
+                emit(f"lea rdi, {slot(after - 1)}")
+            emit(f"call .Lsm_{target}", f"mov {slot(after - 1)}, rax")
+        elif op == "CONST":
             emit(f"mov rax, {arg}", f"mov {slot(after - 1)}, rax")
         elif op in ("LD", "ST"):
-            index = variables[location(arg)[1]]
-            variable = slot(depth + index)
-            flag = initialized(index)
-            if op == "LD":
-                emit(f"cmp {flag}, 0", "je .Lerror", f"mov rax, {variable}",
-                     f"mov {slot(after - 1)}, rax")
+            kind, index = location(arg)
+            if kind == "Glob":
+                number = variables[index]
+                variable = f"[rip + .Lglobal_{number}]"
+                flag = f"BYTE PTR [rip + .Linit_{number}]"
             else:
-                emit(f"mov rax, {slot(after)}", f"mov {variable}, rax", f"mov {flag}, 1")
+                variable = slot(depth + index + (arity if kind == "Loc" else 0))
+            if op == "LD":
+                if kind == "Glob":
+                    emit(f"cmp {flag}, 0", "je .Lerror")
+                emit(f"mov rax, {variable}", f"mov {slot(after - 1)}, rax")
+            else:
+                emit(f"mov rax, {slot(after)}", f"mov {variable}, rax")
+                if kind == "Glob":
+                    emit(f"mov {flag}, 1")
         elif op == "BINOP":
             emit(*_binary(arg, slot(after - 1), slot(after), pc))
         elif op == "DUP":
@@ -108,13 +133,20 @@ def emit_assembly(program):
             jump = "je" if op == "JZ" else "jne"
             emit(f"cmp QWORD PTR {slot(after)}, 0", f"{jump} .Lsm_{labels[arg]}")
         elif op == "END":
-            emit("jmp .Ldone")
+            if routine is None:
+                emit("jmp .Ldone")
+            else:
+                emit(f"mov rax, {slot(0)}", "leave", "ret")
 
     if len(instructions) in targets:
         emit(f".Lsm_{len(instructions)}:")
     emit(".Ldone:", "xor eax, eax", "leave", "ret",
-         ".Lerror:", "mov eax, 1", "leave", "ret")
+         ".Lerror:", "mov edi, 1", "call exit@PLT")
     output.extend([".size main, .-main", ".section .rodata",
                    '.Linput: .asciz "%lld"', '.Loutput: .asciz "%lld\\n"',
                    '.section .note.GNU-stack,"",@progbits'])
+    if variables:
+        output.append(".bss")
+        for number in variables.values():
+            output.extend([".balign 8", f".Lglobal_{number}: .zero 8", f".Linit_{number}: .zero 1"])
     return "\n".join(output) + "\n"
